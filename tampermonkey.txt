@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SuikaBank
 // @namespace    SuikaBank
-// @version      2026-01-21-Fou
+// @version      2026-11-28-AAI
 // @description  NetBanking(最低限の機能をTampermonkeyに移植)
 // @author       YNet
 // @match        *://*/*
@@ -10,10 +10,7 @@
 // @grant        none
 // ==/UserScript==
 
-// 各タイマ値は互いに共通公約数を持たないようにし、周期が集中するのを回避
-const IntercectDelay = 477;
 const PathChangeDetect = 500;
-const LoadTimerValue = 391;
 const DebugLogOutput = false;
 
 const ArrowList = [
@@ -25,7 +22,6 @@ const ArrowList = [
     "aypa",
     "aymen",
 ];
-const Fl = "blur(7.5px) grayscale(90%)";
 const Flpage = "blur(7px) grayscale(100%)";
 
 // セキュリティソフトのチェック回避のため、リリース時は空、CICDや外部操作で書き換え
@@ -66,6 +62,7 @@ let WdListRegExp;
 
 let Mode = 0;
 let CurrentPathName = "";
+const ModeStorageKey = "Mode:" + window.location.hostname;
 
 const processedElement = new WeakSet();
 
@@ -83,15 +80,27 @@ const processedElement = new WeakSet();
     CodeListC1RegExp = CodeListC1.map(elem => new RegExp(elem.wd + "(?=[^\u30A1-\u30FF]|[、。!！.,]|$)", 'gi'));
     WdListRegExp = WdList.map(elem => new RegExp(elem, 'gi'));
 
-    if(!localStorage.getItem("Mode"))
+    const storedMode = localStorage.getItem(ModeStorageKey);
+    if(storedMode === "0" || storedMode === "1")
     {
-      localStorage.setItem("Mode", 0);
-      DebugLogging("make(Mode=" + Mode + ")");
+      Mode = Number(storedMode);
+      DebugLogging("load(Mode=" + Mode + ")");
     }
     else
     {
-      Mode = localStorage.getItem("Mode");
-      DebugLogging("load(Mode=" + Mode + ")");
+      const legacyMode = localStorage.getItem("Mode");
+      if(legacyMode === "0" || legacyMode === "1")
+      {
+        Mode = Number(legacyMode);
+      }
+      else
+      {
+        const useC0OnlyByDefault = ArrowList.some(arrowstr =>
+          window.location.hostname.includes(arrowstr));
+        Mode = useC0OnlyByDefault ? 1 : 0;
+      }
+      localStorage.setItem(ModeStorageKey, Mode);
+      DebugLogging("make(Mode=" + Mode + ")");
     }
 
     let CurrentDomain = window.location.hostname;
@@ -103,14 +112,57 @@ const processedElement = new WeakSet();
     });
     let splittedDomain = CurrentDomain.split(".");
 
-    //Arrow List
-    let arrow = ArrowList.some(arrowstr =>
-    {
-        window.location.hostname.includes(arrowstr);
-    });
-    if(arrow) DebugLogging("in arrow list");
+    const processFunc = Mode == 1
+      ? processElement2
+      : targetelement => processElement(targetelement, splittedDomain);
 
-    let processFunc = (arrow || Mode == 1) ? processElement2 : processElement;
+    const processQueue = new Set();
+    let processQueueScheduled = false;
+    let isProcessingQueue = false;
+
+    const scheduleProcessQueue = () =>
+    {
+        if(processQueueScheduled || isProcessingQueue) return;
+        processQueueScheduled = true;
+        window.requestAnimationFrame(flushProcessQueue);
+    };
+
+    const enqueueNode = node =>
+    {
+        if(!node || (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE)) return;
+        processQueue.add(node);
+        scheduleProcessQueue();
+    };
+
+    function flushProcessQueue()
+    {
+        processQueueScheduled = false;
+        const deadline = performance.now() + 8;
+        let processedCount = 0;
+
+        isProcessingQueue = true;
+        try
+        {
+            while(processQueue.size > 0 && processedCount < 200 && performance.now() < deadline)
+            {
+                const node = processQueue.values().next().value;
+                processQueue.delete(node);
+                if(!node.isConnected) continue;
+
+                processFunc(node);
+                if(node.isConnected && node.nodeType === Node.ELEMENT_NODE)
+                {
+                    node.childNodes.forEach(enqueueNode);
+                }
+                processedCount++;
+            }
+        }
+        finally
+        {
+            isProcessingQueue = false;
+            if(processQueue.size > 0) scheduleProcessQueue();
+        }
+    }
 
     // 検知逃れ防止②ページ遷移時チェック
     window.setInterval(() =>
@@ -118,84 +170,42 @@ const processedElement = new WeakSet();
         if(window.location.pathname != CurrentPathName)
         {
             DebugLogging("now:" + window.location.pathname + ", prev=" + CurrentPathName);
-            postCheckMain(processFunc, splittedDomain);
+            enqueueNode(document.documentElement);
             CurrentPathName = window.location.pathname;
         }
 
     }, PathChangeDetect);
 
     // 検知逃れ防止③ページ動的変更時チェック
-    const observer = new MutationObserver((records, observer) =>
+    const observer = new MutationObserver(records =>
     {
-        observer.disconnect();
-        let elements = [];
-
         for(const record of records)
         {
             if(record.type == "attributes")
             {
-                elements.push(record.target);
+                enqueueNode(record.target);
             }
             else if(record.type == "characterData")
             {
-                elements.push(record.target);
+                enqueueNode(record.target);
             }
             for(const addedNode of record.addedNodes)
             {
-                elements.push(addedNode);
+                enqueueNode(addedNode);
             }
         }
-
-        elements.forEach(element =>
-        {
-            processFunc(element, splittedDomain);
-        });
-        observer.observe(document, {attributes:true, childList: true, subtree: true, characterData: true});
     });
-
-    // 検知逃れ防止④スクロール時チェック
-    const intersectObserver = new IntersectionObserver((entries) =>
-    {
-        entries.forEach(entry =>
-        {
-            if(entry.isIntersecting)
-            {
-                DebugLogging("INTERASECT:" + entry.target.id);
-                processFunc(entry.target, splittedDomain);
-            }
-        });
-    }, {delay:IntercectDelay});
-
 
     makeModeStatusPanel();
 
     // 動的に追加された箇所も処理
     observer.observe(document, {attributes:true, childList: true, subtree: true, characterData: true});
 
-    // 最初に表示された部分の処理
-    // すべての要素を取得、処理実施
-    let elements = document.querySelectorAll('*');
-    elements.forEach(element =>
-    {
-        intersectObserver.observe(element);
-        processFunc(element, splittedDomain);
-    });
+    // 初期表示分をキューに登録
+    enqueueNode(document.documentElement);
 
     document.title = document.title + "(Z for Temp)";
 })();
-
-function postCheckMain(processFunc, splittedDomain)
-{
-    document.body.style.filter = "blur(15px)";
-
-    let elements = document.querySelectorAll('*');
-    DebugLogging(elements);
-    elements.forEach(element =>
-    {
-        processFunc(element, splittedDomain)
-    });
-    document.body.style.filter = "none";
-}
 
 function makeModeStatusPanel()
 {
@@ -234,7 +244,7 @@ function makeModeStatusPanel()
     let dialogText = Mode == 1 ? "C0,C1,Wd処理実行に切り替えます。" : "DEBUG:C0処理のみに切り替えます";
     if(!confirm(dialogText)) return;
     Mode = Mode == 0 ? 1 : 0;
-    localStorage.setItem("Mode", Mode);
+    localStorage.setItem(ModeStorageKey, Mode);
     DebugLogging("save(Mode=" + Mode + ")");
     location.reload();
   });
@@ -250,86 +260,26 @@ function makeModeStatusPanel()
 function processElement(targetelement, splittedCurrentDomain)
 {
   // 先にWdチェック
-  let wdFlg = false;
   if(targetelement?.classList)
   {
-
-      targetelement?.classList.forEach(cls =>
+      for(const cls of targetelement.classList)
       {
-         WdList.forEach((wd, index) =>
-         {
-              let c_Code = WdListRegExp[index];
-              if(c_Code.test(cls))
-              {
-                  DebugLogging("checkWd(class):resultcnt++ "+ cls + ", " + c_Code);
-                  wdFlg = true;
-              }
-              c_Code.lastIndex = 0;
-              if(wdFlg) return;
-             wdFlg = false;
-         });
-      });
-      if(wdFlg)
-      {
-          targetelement.remove();
-          return;
-      }
-  }
-  if(targetelement?.id)
-  {
-      WdList.forEach((wd, index) =>
-      {
-          let c_Code = WdListRegExp[index];
-          if(c_Code.test(targetelement?.id))
+          if(matchesWd(cls, "class"))
           {
-              DebugLogging("checkWd(id):resultcnt++ "+ wd + ", " + c_Code);
-              wdFlg = true;
+              targetelement.remove();
+              return;
           }
-          c_Code.lastIndex = 0;
-          if(wdFlg) return;
-          wdFlg = false;
-      });
-      if(wdFlg)
-      {
-          targetelement.remove();
-          return;
       }
   }
-
-  let deleted = false;
-  // 画像・テキスト処理
-  targetelement.childNodes.forEach(childNode =>
+  if(targetelement?.id && matchesWd(targetelement.id, "id"))
   {
-    if(processedElement.has(childNode)){DebugLogging(childNode + "is processed"); ;return;}
-
-    let img = imageProcess(childNode);
-    let href = hrefProcess(childNode);
-    let title = titleProcess(childNode);
-
-    let text = false;
-    if(childNode.nodeType == Node.TEXT_NODE)
-    {
-      let before = childNode.textContent;
-      childNode.textContent = processTextC0(childNode.textContent);
-      if(before !== childNode.textContent)
-      {
-          text = true;
-      }
-      else
-      {
-          childNode.textContent = processTextC1(childNode.textContent);
-      }
-    }
-
-    if(img || href || title || text)
-    {
-        DebugLogging("processed parent element(Processed 1):"+ childNode);
-    }
-  });
+      targetelement.remove();
+      return;
+  }
 
   if(processedElement.has(targetelement)){DebugLogging(targetelement + "is processed"); return;}
 
-  // Parent
+  // Node
   let img = imageProcess(targetelement);
   let href = hrefProcess(targetelement);
   let title = titleProcess(targetelement);
@@ -338,14 +288,20 @@ function processElement(targetelement, splittedCurrentDomain)
   if(targetelement.nodeType == Node.TEXT_NODE)
   {
     let before = targetelement.textContent;
-    targetelement.textContent = processTextC0(targetelement.textContent);
-    if(before !== targetelement.textContent)
+    let afterC0 = processTextC0(before);
+    if(before !== afterC0)
     {
+        targetelement.textContent = afterC0;
         text = true;
     }
     else
     {
-        targetelement.textContent = processTextC1(targetelement.textContent);
+        let afterC1 = processTextC1(before);
+        if(before !== afterC1)
+        {
+            targetelement.textContent = afterC1;
+            text = true;
+        }
     }
   }
 
@@ -354,8 +310,11 @@ function processElement(targetelement, splittedCurrentDomain)
       DebugLogging("processed parent element(Processed 1):"+ targetelement);
   }
 
+  if(targetelement.nodeType !== Node.ELEMENT_NODE) return;
+
+  const tagName = targetelement.localName.toLowerCase();
   // iframe要素の場合
-  if (targetelement.tagName === 'IFRAME')
+  if (tagName === 'iframe')
   {
     if(!targetelement.src)
     {
@@ -363,108 +322,45 @@ function processElement(targetelement, splittedCurrentDomain)
       removeDiv(targetelement);
       processedElement.add(targetelement);
     }
-    else if(!URL?.canParse(targetelement.src))
+    else if(isExternalResource(targetelement.src, splittedCurrentDomain))
     {
-      DebugLogging("removed IFRAME, CANNOT PARSE URL:" + targetelement.src);
-    }
-    else
-    {
-      const iframeDomain = new URL(targetelement.src).hostname;
-      if (checkDomain(iframeDomain, splittedCurrentDomain))
-      {
-        DebugLogging("removed IFRAME(Processed 2):"+ iframeDomain);
-        removeDiv(targetelement);
-        processedElement.add(targetelement);
-      }
+      DebugLogging("removed IFRAME(Processed 2):"+ targetelement.src);
+      removeDiv(targetelement);
+      processedElement.add(targetelement);
     }
   }
-  // 画像要素の場合
-  else if(targetelement.tagName === 'IMG')
+  else
   {
-
-    if(!targetelement.src)
+    const resourceUrls = getResourceUrls(targetelement);
+    if(tagName === "img" && resourceUrls.length === 0)
     {
       DebugLogging("removed unknown domain IMG");
       removeDiv(targetelement);
       processedElement.add(targetelement);
+      return;
     }
-    else if(!URL?.canParse(targetelement.src))
+
+    const externalUrl = resourceUrls.find(url =>
+      isExternalResource(url, splittedCurrentDomain));
+    if(externalUrl)
     {
-      DebugLogging("removed IMG, CANNOT PARSE URL:" + targetelement.src);
-    }
-    else
-    {
-      const iframeDomain = new URL(targetelement.src).hostname;
-      if (checkDomain(iframeDomain, splittedCurrentDomain))
+      DebugLogging("removed resource element(Processed 2):" + tagName + ", " + externalUrl);
+      if(tagName === "img")
       {
-        DebugLogging("removed IMG(Processed 2):"+ iframeDomain);
         targetelement.style.filter = Flpage;
-        removeDiv(targetelement);
-        processedElement.add(targetelement);
       }
-    }
-  }
-  // 動画要素の場合
-  else if(targetelement.tagName === 'VIDEO')
-  {
-      // 現状、支障が大きいため何もしない
-  }
-  // その他の要素の場合
-  else if (targetelement.src)
-  {
-    if(!URL?.canParse(targetelement.src))
-    {
-      DebugLogging("removed(Processed 2) " + targetelement.tagName + ", CANNOT PARSE URL:"+ targetelement.src);
       removeDiv(targetelement);
       processedElement.add(targetelement);
-    }
-    else
-    {
-      const elementDomain = new URL(targetelement.src).hostname;
-      if (checkDomain(elementDomain, splittedCurrentDomain))
-      {
-        DebugLogging("removed OTHER(Processed 2):"+ elementDomain);
-        removeDiv(targetelement);
-        processedElement.add(targetelement);
-      }
     }
   }
 }
 
 // 分割メイン処理
-function processElement2(targetelement, splittedCurrentDomain)
+function processElement2(targetelement)
 {
-  // 画像・テキスト処理
-  targetelement.childNodes.forEach(childNode =>
-  {
-    if(processedElement.has(childNode)){DebugLogging(childNode + "is processed"); ;return;}
-
-    let img = imageProcess(childNode);
-    let href = hrefProcess(childNode);
-    let title = titleProcess(childNode);
-
-    let text = false;
-    if(childNode.nodeType == Node.TEXT_NODE)
-    {
-      let before = childNode.textContent;
-      childNode.textContent = processTextC0(childNode.textContent);
-      if(before !== childNode.textContent)
-      {
-          text = true;
-      }
-    }
-
-    if(img || href || title || text)
-    {
-        DebugLogging("processed parent element(Processed 1):"+ targetelement);
-        processedElement.add(childNode);
-        return
-    }
-  });
-
   if(processedElement.has(targetelement)){DebugLogging(targetelement + "is processed"); return;}
 
-  // Parent
+  // Node
   let img = imageProcess(targetelement);
   let href = hrefProcess(targetelement);
   let title = titleProcess(targetelement);
@@ -473,9 +369,10 @@ function processElement2(targetelement, splittedCurrentDomain)
   if(targetelement.nodeType == Node.TEXT_NODE)
   {
     let before = targetelement.textContent;
-    targetelement.textContent = processTextC0(targetelement.textContent);
-    if(before !== targetelement.textContent)
+    let afterC0 = processTextC0(before);
+    if(before !== afterC0)
     {
+        targetelement.textContent = afterC0;
         text = true;
     }
   }
@@ -492,8 +389,90 @@ function checkDomain(elementDomain, splittedCurrentDomain)
 {
   return splittedCurrentDomain.every(spl =>
   {
-    !elementDomain.includes(spl)
+    return !elementDomain.includes(spl);
   });
+}
+
+function matchesWd(value, type)
+{
+  return WdListRegExp.some(regex =>
+  {
+    const matched = regex.test(value);
+    regex.lastIndex = 0;
+    if(matched) DebugLogging("checkWd(" + type + "):resultcnt++ " + value + ", " + regex);
+    return matched;
+  });
+}
+
+function isExternalResource(resource, splittedCurrentDomain)
+{
+  try
+  {
+    const resourceUrl = new URL(resource, window.location.href);
+    if(!resourceUrl.hostname) return false;
+    return checkDomain(resourceUrl.hostname, splittedCurrentDomain);
+  }
+  catch(error)
+  {
+    DebugLogging("cannot parse resource URL:" + resource + ", " + error);
+    return false;
+  }
+}
+
+function getResourceUrls(element)
+{
+  const urls = [];
+  const addUrl = url =>
+  {
+    if(typeof url === "string" && url.trim()) urls.push(url.trim());
+  };
+  const tagName = element.localName.toLowerCase();
+
+  if(tagName === "img")
+  {
+    addUrl(element.currentSrc);
+  }
+  addUrl(element.getAttribute("src"));
+
+  if(tagName === "img" || tagName === "source")
+  {
+    parseSrcset(element.getAttribute("srcset")).forEach(addUrl);
+  }
+  if(tagName === "object")
+  {
+    addUrl(element.getAttribute("data"));
+  }
+  if(tagName === "image" && element.namespaceURI === "http://www.w3.org/2000/svg")
+  {
+    addUrl(element.getAttribute("href"));
+    addUrl(element.getAttributeNS("http://www.w3.org/1999/xlink", "href"));
+  }
+
+  return Array.from(new Set(urls));
+}
+
+function parseSrcset(srcset)
+{
+  if(!srcset) return [];
+
+  const urls = [];
+  let position = 0;
+  while(position < srcset.length)
+  {
+    while(position < srcset.length && /[\s,]/.test(srcset[position])) position++;
+    const start = position;
+    while(position < srcset.length && !/\s/.test(srcset[position])) position++;
+
+    let url = srcset.slice(start, position);
+    const hasTrailingComma = /,+$/.test(url);
+    url = url.replace(/,+$/, "");
+    if(url) urls.push(url);
+    if(hasTrailingComma) continue;
+
+    while(position < srcset.length && srcset[position] !== ",") position++;
+    if(position < srcset.length) position++;
+  }
+  return urls;
 }
 
 // 要素の削除
@@ -583,13 +562,14 @@ function transfer96(text)
 // 画像処理
 function imageProcess(childNode)
 {
+  if(childNode.nodeType !== Node.ELEMENT_NODE || !childNode.hasAttribute("alt")) return false;
   for(let i = 0; i < CodeListC0.length; i++)
   {
     let c_Code = CodeListC0RegExp[i];
     if(c_Code.test(childNode.alt))
     {
-      childNode.src = "";
-      childNode.style.filter = Flpage;
+      if(childNode.getAttribute("src") !== "") childNode.setAttribute("src", "");
+      if(childNode.style.filter !== Flpage) childNode.style.filter = Flpage;
       c_Code.lastIndex = 0;
       return true;
     }
@@ -613,7 +593,8 @@ function hrefProcess(childNode)
     if(c_Code.test(beforeHref))
     {
       let afterHref = CodeListC0[i].pd;
-      childNode.href = encodeURI(afterHref);
+      const encodedHref = encodeURI(afterHref);
+      if(childNode.getAttribute("href") !== encodedHref) childNode.href = encodedHref;
       c_Code.lastIndex = 0;
       return true;
     }
@@ -624,21 +605,15 @@ function hrefProcess(childNode)
 // タイトル文処理
 function titleProcess(childNode)
 {
-  let result = false;
-  if(childNode.title == null) return false;
+  if(childNode.title == null || !childNode.hasAttribute("title")) return false;
 
-  for(let i = 0; i < CodeListC0.length; i++)
+  const processedTitle = processTextC0(childNode.title);
+  if(childNode.title !== processedTitle)
   {
-    let c_Code = CodeListC0RegExp[i];
-
-    if(c_Code.test(childNode.title))
-    {
-      childNode.title = processTextC0(childNode.title);
-      c_Code.lastIndex = 0;
-      return true;
-    }
-    c_Code.lastIndex = 0;
+    childNode.title = processedTitle;
+    return true;
   }
+  return false;
 }
 
 // LOG
