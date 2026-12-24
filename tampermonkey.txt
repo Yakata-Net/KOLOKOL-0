@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SuikaBank
 // @namespace    SuikaBank
-// @version      2026-11-28-AAI
+// @version      2026-12-24-you
 // @description  NetBanking(最低限の機能をTampermonkeyに移植)
 // @author       YNet
 // @match        *://*/*
@@ -29,8 +29,9 @@ const Flpage = "blur(7px) grayscale(100%)";
 const CodeListC0 = [
     ];
 //TODO: 難読化する
-// Level 1 WordList
+// Levsel 1 WordList
 const CodeListC1 = [
+    { wd : "(?<![ァ-ヶー])[ァ-ヶー]{2,4}(?![ァ-ヶー])", pd : "" },
     ];
 // ここまで
 const WdList =
@@ -77,7 +78,7 @@ const processedElement = new WeakSet();
     });
 
     CodeListC0RegExp = CodeListC0.map(elem => new RegExp(elem.wd, 'gi'));
-    CodeListC1RegExp = CodeListC1.map(elem => new RegExp(elem.wd + "(?=[^\u30A1-\u30FF]|[、。!！.,]|$)", 'gi'));
+    CodeListC1RegExp = CodeListC1.map(elem => new RegExp(elem.wd, 'gi'));
     WdListRegExp = WdList.map(elem => new RegExp(elem, 'gi'));
 
     const storedMode = localStorage.getItem(ModeStorageKey);
@@ -518,7 +519,8 @@ function processTextC1(text)
   for(let i = 0; i < CodeListC1.length; i++)
   {
     let c_Code = CodeListC1RegExp[i];
-    let after = tempstr.replace(c_Code, CodeListC1[i].pd);
+    let after = tempstr.replace(c_Code, ( match => "、" + match.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))));
+    after = after.replace(/^、+/g, "");
     if(after != tempstr)
     {
         tempstr = after;
