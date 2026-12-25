@@ -29,7 +29,7 @@ const Flpage = "blur(7px) grayscale(100%)";
 const CodeListC0 = [
     ];
 //TODO: 難読化する
-// Levsel 1 WordList
+
 const CodeListC1 = [
     { wd : "(?<![ァ-ヶー])[ァ-ヶー]{2,4}(?![ァ-ヶー])", pd : "" },
     ];
@@ -510,28 +510,59 @@ function processTextC1(text)
 {
   if(text.includes(String.fromCodePoint(0x200B)))
   {
-      DebugLogging("return");
-      return text;
+    DebugLogging("return");
+    return text;
   }
-  let tempstr = text;
 
+  let tempstr = text;
   let rep = false;
+
+  // 「、」を付与しない直前文字
+  const noCommaBefore = /【［〔〈《｛{、。，．,.！？!?：；:;／/｜|・…‥―—〜～]/;
+
   for(let i = 0; i < CodeListC1.length; i++)
   {
     let c_Code = CodeListC1RegExp[i];
-    let after = tempstr.replace(c_Code, ( match => "、" + match.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))));
-    after = after.replace(/^、+/g, "");
-    if(after != tempstr)
+
+    let after = tempstr.replace(c_Code, (match, offset, str) => {
+
+    // カタカナをひらがなに変換
+    const converted = match.replace(
+        /[ァ-ヶ]/g,
+        c => String.fromCharCode(c.charCodeAt(0) - 0x60)
+    );
+
+    // 文頭の場合は「、」を付与しない
+    if(offset === 0)
     {
-        tempstr = after;
-        rep = true;
+      return converted;
     }
+
+    // マッチ直前の文字を取得
+    const prevChar = str[offset - 1];
+
+    // 特定の記号の直後は「、」を付与しない
+    if(noCommaBefore.test(prevChar))
+    {
+      return converted;
+    }
+
+    // それ以外は「、」を付与
+      return "、" + converted;
+  });
+
+  if(after != tempstr)
+  {
+    tempstr = after;
+    rep = true;
+  }
+
     c_Code.lastIndex = 0;
   }
 
   if(rep)
   {
-      tempstr += String.fromCodePoint(0x200B);
+    tempstr += String.fromCodePoint(0x200B);
   }
 
   return tempstr;
