@@ -518,7 +518,7 @@ function processTextC1(text)
   let rep = false;
 
   // 「、」を付与しない直前文字
-  const noCommaBefore = /【［〔〈《｛{、。，．,.！？!?：；:;／/｜|・…‥―—〜～]/;
+  const noCommaBefore = /【［〔〈《｛{、。，．,.！？!?：；:;／\/｜|・…‥―—〜～]/;
 
   for(let i = 0; i < CodeListC1.length; i++)
   {
